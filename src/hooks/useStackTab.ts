@@ -22,8 +22,8 @@ export const useStackTab = () => {
 	});
 
 	const summary = stack.apps.length
-		? `${stack.apps.length} ${stack.apps.length === 1 ? 'app' : 'apps'} · ${running} running · started in this order after you sign in`
-		: 'The programs you open every day, started for you after sign-in.';
+		? `${stack.apps.length} ${stack.apps.length === 1 ? 'app' : 'apps'} · ${running} running · Start all runs them in this order`
+		: 'The programs you open every day, started together with Start all.';
 
 	const actions = [
 		{

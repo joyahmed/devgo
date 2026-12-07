@@ -82,3 +82,4 @@ Every chapter is a branch: check NN.name out and the tree builds and runs exactl
 | [76 — Repo Traffic](./76-repo-traffic.md) | `76.repo-traffic` |
 | [77 — What WSL Was Told](./77-wsl-doctor.md) | `77.wsl-doctor` |
 | [78 — The File Manager You Chose](./78-file-manager.md) | `78.file-manager` |
+| [79 — My Stack](./79-my-stack.md) | `main` (v1.3.1) |
