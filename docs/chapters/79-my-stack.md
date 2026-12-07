@@ -12,7 +12,7 @@ Nothing that this chapter leans on.
 
 > **Hold on to:**
 > 1. **One list, one file.** `stack.json` in DevGo's data folder (on Windows `%APPDATA%\app.zetta.devgo\stack.json`) is the whole list. The tab edits it, the pill reads it, and a script outside DevGo can read it too. A missing file is an empty list. A file that does not parse is kept as `stack.json.bak`, as every other DevGo store does.
-> 2. **DevGo does not start the stack at sign-in.** The `delay` on each row is a number of seconds that is saved in the file for a script outside DevGo. DevGo itself never reads it. The *Start all in order* button starts the stopped apps in list order, 2 s apart, and ignores `delay`. The tab's header line says "started in this order after you sign in", which is the intent of the list, not something DevGo does (see 79.7).
+> 2. **DevGo does not start the stack at sign-in.** The `delay` on each row is a number of seconds that is saved in the file for a script outside DevGo. DevGo itself never reads it. The *Start all in order* button starts the stopped apps in list order, 2 s apart, and ignores `delay`.
 > 3. **The pill costs nothing you can measure on Windows.** A webview pill cost about +113 MB. On Windows the pill is now drawn by DevGo itself with no webview, so it adds no process. macOS and Linux keep the webview pill.
 
 ---
