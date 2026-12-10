@@ -10,6 +10,7 @@ use crate::models::Project;
 use crate::services::clone;
 use crate::services::detect::{self, ProjectTech};
 use crate::services::editors::{self, DetectedTarget};
+use crate::services::extra_editors::{self, ExtraEditor};
 use crate::services::frecency;
 use crate::services::git;
 use crate::services::github::{self, GhStatus, GithubCache};
@@ -761,8 +762,19 @@ pub fn detect_targets(
     // and a wsl-only row kept under its distro id hides it too
     Ok(editors::offer(
         &existing,
-        editors::detect(&running, &installed),
+        editors::detect(&running, &installed, &extra_editors(&state)),
     ))
+}
+
+// the user's extra_editors.json, beside targets.json in the app data dir
+// (the lock file's folder, as get_app_data_dir reads it). read on every
+// scan so an edit shows up on the next one, no restart
+fn extra_editors(state: &State<AppState>) -> Vec<ExtraEditor> {
+    state
+        .lock_path
+        .parent()
+        .map(extra_editors::load)
+        .unwrap_or_default()
 }
 
 // the installed distros, which only decide how a wsl row is named (one
@@ -789,7 +801,7 @@ pub fn add_detected_target(
 ) -> Result<LaunchTarget, AppError> {
     let running = wsl::running_distros();
     let installed = installed_for(&running);
-    let found = editors::detect(&running, &installed)
+    let found = editors::detect(&running, &installed, &extra_editors(&state))
         .into_iter()
         .find(|d| d.target.id == id)
         .ok_or(AppError::TargetNotFound(id))?;

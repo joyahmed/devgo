@@ -17,10 +17,12 @@ use std::process::Command;
 
 use serde::Serialize;
 
+use super::extra_editors::{self, ExtraEditor};
 use super::platform::wsl;
 #[cfg(windows)]
 use super::platform::Quiet;
 use crate::models::target::{LaunchTarget, TargetKind};
+use crate::services::runtime_log::log_line;
 
 struct Candidate {
     id: &'static str,
@@ -834,6 +836,7 @@ const IN_DISTRO: &[(&str, &str)] = &[
     ("vim", "Vim"),
     ("emacs", "Emacs"),
     ("micro", "Micro"),
+    ("fresh", "Fresh"),
 ];
 
 /// A command-line editor on the Windows side. Not a `Candidate`: there the
@@ -869,6 +872,13 @@ const TUI_EDITORS: &[TuiEditor] = &[
         open_arg: ".",
         program_files: None,
     },
+    TuiEditor {
+        id: "fresh",
+        name: "Fresh",
+        exe: "fresh",
+        open_arg: ".",
+        program_files: None,
+    },
 ];
 
 /// The target for a console editor: a tab in Windows Terminal when it is
@@ -878,22 +888,34 @@ const TUI_EDITORS: &[TuiEditor] = &[
 /// one fixed line.
 #[cfg(any(windows, test))]
 fn tui_target(t: &TuiEditor, program: &str, wt: bool) -> LaunchTarget {
+    tui_row(t.id, t.name, t.open_arg, program, wt)
+}
+
+/// tui_target's line for a row that is not in the table: an extra editor
+/// from extra_editors.json.
+fn tui_row(
+    id: &str,
+    name: &str,
+    open_arg: &str,
+    program: &str,
+    wt: bool,
+) -> LaunchTarget {
     let program = if program.contains(' ') {
         format!("\"{program}\"")
     } else {
         program.to_string()
     };
     let (executable, args_template) = if wt {
-        ("wt", format!("-d \"{{path}}\" {program} {}", t.open_arg))
+        ("wt", format!("-d \"{{path}}\" {program} {}", open_arg))
     } else {
         (
             "cmd",
-            format!("/c start \"\" /d \"{{path}}\" {program} {}", t.open_arg),
+            format!("/c start \"\" /d \"{{path}}\" {program} {}", open_arg),
         )
     };
     LaunchTarget {
-        id: t.id.to_string(),
-        name: t.name.to_string(),
+        id: id.to_string(),
+        name: name.to_string(),
         kind: TargetKind::Editor,
         executable: executable.to_string(),
         args_template,
@@ -1232,8 +1254,14 @@ pub fn candidate_bundle(id: &str) -> Option<PathBuf> {
 /// twice; only those distros are asked. `installed` only names them (see
 /// distro_label). On a Mac both are empty and the distro loops are never
 /// entered.
-pub fn detect(running: &[String], installed: &[String]) -> Vec<DetectedTarget> {
-    // the console editors ride in the same where call, so it stays one spawn
+pub fn detect(
+    running: &[String],
+    installed: &[String],
+    extras: &[ExtraEditor],
+) -> Vec<DetectedTarget> {
+    let extras = usable_extras(extras);
+    // the console editors and the extras ride in the same where call, so it
+    // stays one spawn
     #[cfg(windows)]
     let tui_exes = TUI_EDITORS.iter().map(|t| t.exe);
     #[cfg(not(windows))]
@@ -1242,6 +1270,7 @@ pub fn detect(running: &[String], installed: &[String]) -> Vec<DetectedTarget> {
         .iter()
         .map(|c| c.exe)
         .chain(tui_exes)
+        .chain(extras.iter().map(|e| e.exe.as_str()))
         .filter(|e| !e.is_empty())
         .collect();
     let found = path_lookup(&names);
@@ -1287,6 +1316,10 @@ pub fn detect(running: &[String], installed: &[String]) -> Vec<DetectedTarget> {
         }
     }
 
+    // the user's extra editors, after the built-ins so a built-in row is
+    // the one offered first
+    out.extend(extra_rows(&extras, &found, has_wt, cfg!(windows)));
+
     // agents on the local side: one lookup for the four names
     let agent_exes: Vec<&str> = AGENTS.iter().map(|(exe, _)| *exe).collect();
     let found = path_lookup(&agent_exes);
@@ -1323,10 +1356,24 @@ pub fn detect(running: &[String], installed: &[String]) -> Vec<DetectedTarget> {
             known.push(d.clone());
         }
     }
+    // a terminal extra is asked of a distro with the built-in console
+    // editors, in the same bash call
+    let editors_in_distro: Vec<(&str, &str)> = IN_DISTRO
+        .iter()
+        .copied()
+        .chain(
+            extras
+                .iter()
+                .filter(|e| e.terminal)
+                .map(|e| (e.exe.as_str(), e.name.as_str())),
+        )
+        .collect();
     let mut in_distros: Vec<InDistros> = Vec::new();
     for distro in running {
-        let tables =
-            [(AGENTS, TargetKind::Agent), (IN_DISTRO, TargetKind::Editor)];
+        let tables: [(&[(&str, &str)], TargetKind); 2] = [
+            (AGENTS, TargetKind::Agent),
+            (&editors_in_distro, TargetKind::Editor),
+        ];
         for (table, kind) in tables {
             for (exe, name) in present_in_distro(distro, table) {
                 note_in_distro(&mut in_distros, exe, name, kind, distro);
@@ -1337,13 +1384,93 @@ pub fn detect(running: &[String], installed: &[String]) -> Vec<DetectedTarget> {
     out
 }
 
-/// A program found inside one or more distros, before it becomes a row.
-type InDistros = (&'static str, &'static str, TargetKind, Vec<String>);
+/// Every id a built-in table gives a row: an extra with one of these is
+/// dropped rather than offered as a second row for the same program.
+fn builtin_ids() -> Vec<&'static str> {
+    #[cfg(windows)]
+    let tui = TUI_EDITORS.iter().map(|t| t.id);
+    #[cfg(not(windows))]
+    let tui = std::iter::empty::<&str>();
+    CANDIDATES
+        .iter()
+        .map(|c| c.id)
+        .chain(tui)
+        .chain(IN_DISTRO.iter().map(|(exe, _)| *exe))
+        .chain(AGENTS.iter().map(|(exe, _)| *exe))
+        .collect()
+}
 
-fn note_in_distro(
-    seen: &mut Vec<InDistros>,
-    exe: &'static str,
-    name: &'static str,
+/// The extras detection looks for: those no built-in already covers. Each
+/// one dropped is a line in the log, so a user wondering why their entry
+/// does nothing can find out.
+fn usable_extras(extras: &[ExtraEditor]) -> Vec<&ExtraEditor> {
+    let (kept, warnings) =
+        extra_editors::without_builtins(extras, &builtin_ids());
+    for w in warnings {
+        log_line!("[DevGo] {}: {w}", extra_editors::FILE_NAME);
+    }
+    kept
+}
+
+/// The rows for the extras `found` (the where.exe lookup) has. A terminal
+/// one is a tui row, as nvim's is; `terminal_ok` is false off Windows,
+/// where that row's wt/start line means nothing, and then only the
+/// windowed extras are offered. Pure, so a test hands it a lookup.
+fn extra_rows(
+    extras: &[&ExtraEditor],
+    found: &HashMap<String, String>,
+    wt: bool,
+    terminal_ok: bool,
+) -> Vec<DetectedTarget> {
+    let how = if wt { "Windows Terminal" } else { "console" };
+    let mut out = Vec::new();
+    for e in extras {
+        let Some(hit) = found.get(&e.exe.to_lowercase()) else {
+            continue;
+        };
+        let (target, detail) = if e.terminal {
+            if !terminal_ok {
+                continue;
+            }
+            (
+                tui_row(&e.id, &e.name, e.open_arg(), &e.exe, wt),
+                format!("{hit} · {how} · {}", extra_editors::FILE_NAME),
+            )
+        } else {
+            (
+                LaunchTarget {
+                    id: e.id.clone(),
+                    name: e.name.clone(),
+                    kind: TargetKind::Editor,
+                    executable: e.exe.clone(),
+                    args_template: e.open_arg().to_string(),
+                    wsl_executable: None,
+                    wsl_args_template: None,
+                    run_args_template: None,
+                    reveal_args_template: None,
+                    wsl_distros: Vec::new(),
+                    wsl_run_args_template: None,
+                },
+                format!("{hit} · {}", extra_editors::FILE_NAME),
+            )
+        };
+        out.push(DetectedTarget {
+            target,
+            source: "path".to_string(),
+            detail,
+            extends_saved: false,
+        });
+    }
+    out
+}
+
+/// A program found inside one or more distros, before it becomes a row.
+type InDistros<'a> = (&'a str, &'a str, TargetKind, Vec<String>);
+
+fn note_in_distro<'a>(
+    seen: &mut Vec<InDistros<'a>>,
+    exe: &'a str,
+    name: &'a str,
     kind: TargetKind,
     distro: &str,
 ) {
@@ -1567,10 +1694,10 @@ pub(crate) fn already_saved(
 }
 
 /// Which of a table's commands exist in the distro, in one bash -lic.
-fn present_in_distro(
+fn present_in_distro<'a>(
     distro: &str,
-    table: &'static [(&'static str, &'static str)],
-) -> Vec<(&'static str, &'static str)> {
+    table: &[(&'a str, &'a str)],
+) -> Vec<(&'a str, &'a str)> {
     let list = table
         .iter()
         .map(|(exe, _)| *exe)
@@ -3841,5 +3968,95 @@ mod tests {
             }
         }
         assert!(shortcut_lookup(&found).is_empty());
+    }
+
+    fn extras_from(json: &str) -> Vec<ExtraEditor> {
+        let (extras, warnings) = extra_editors::parse(json);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        extras
+    }
+
+    /// An extra whose id a built-in row already has is not offered twice:
+    /// Fresh and nvim are in the tables, vscode is a candidate, claude an
+    /// agent. Only the new one is kept.
+    #[test]
+    fn an_extra_with_a_builtin_id_is_ignored() {
+        let extras = extras_from(
+            r#"[
+                {"exe": "nvim", "terminal": true},
+                {"exe": "fresh", "terminal": true},
+                {"id": "vscode", "exe": "code"},
+                {"exe": "claude"},
+                {"exe": "kak", "terminal": true}
+            ]"#,
+        );
+        let kept = usable_extras(&extras);
+        let ids: Vec<&str> = kept.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["kak"]);
+    }
+
+    /// The rows detect adds for the extras PATH has: a terminal one in a
+    /// Windows Terminal tab like nvim, a windowed one run with its args,
+    /// and nothing for one PATH does not have.
+    #[test]
+    fn extras_on_path_become_rows() {
+        let extras = extras_from(
+            r#"[
+                {"name": "Kakoune", "exe": "kak", "terminal": true},
+                {"id": "lapce", "name": "Lapce", "exe": "Lapce"},
+                {"exe": "notinstalled"}
+            ]"#,
+        );
+        let refs: Vec<&ExtraEditor> = extras.iter().collect();
+        let found: HashMap<String, String> =
+            [("kak", r"C:\bin\kak.exe"), ("lapce", r"C:\Lapce\lapce.exe")]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+
+        let rows = extra_rows(&refs, &found, true, true);
+        assert_eq!(rows.len(), 2);
+        let kak = &rows[0].target;
+        assert_eq!(kak.id, "kak");
+        assert_eq!(kak.name, "Kakoune");
+        assert_eq!(kak.executable, "wt");
+        assert_eq!(kak.args_template, "-d \"{path}\" kak .");
+        assert!(rows[0].detail.contains(extra_editors::FILE_NAME));
+        let lapce = &rows[1].target;
+        assert_eq!(lapce.executable, "Lapce");
+        assert_eq!(lapce.args_template, "\"{path}\"");
+        assert!(lapce.wsl_args_template.is_none());
+
+        // off windows a terminal extra has no line to run, so only the
+        // windowed one is offered
+        let rows = extra_rows(&refs, &found, true, false);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].target.id, "lapce");
+    }
+
+    /// A terminal extra found in a distro too is one row, as nvim is: the
+    /// Windows row gains the WSL form, keyed by the exe that is its id.
+    #[test]
+    fn a_terminal_extra_in_a_distro_joins_its_windows_row() {
+        let extras = extras_from(r#"[{"exe": "kak", "terminal": true}]"#);
+        let refs: Vec<&ExtraEditor> = extras.iter().collect();
+        let found: HashMap<String, String> =
+            [("kak".to_string(), r"C:\bin\kak.exe".to_string())].into();
+        let mut out = extra_rows(&refs, &found, true, true);
+        let mut seen: Vec<InDistros> = Vec::new();
+        note_in_distro(
+            &mut seen,
+            &extras[0].exe,
+            &extras[0].name,
+            TargetKind::Editor,
+            "Ubuntu-26.04",
+        );
+        merge_in_distros(&mut out, seen, &["Ubuntu-26.04".to_string()], true);
+        assert_eq!(out.len(), 1);
+        let kak = &out[0].target;
+        assert_eq!(kak.executable, "wt");
+        assert_eq!(kak.wsl_executable.as_deref(), Some("wt"));
+        assert_eq!(kak.wsl_distros, ["Ubuntu-26.04"]);
+        assert!(out[0].source.starts_with("Windows · "));
     }
 }
