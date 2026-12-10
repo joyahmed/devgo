@@ -834,6 +834,7 @@ const IN_DISTRO: &[(&str, &str)] = &[
     ("vim", "Vim"),
     ("emacs", "Emacs"),
     ("micro", "Micro"),
+    ("fresh", "Fresh"),
 ];
 
 /// A command-line editor on the Windows side. Not a `Candidate`: there the
@@ -866,6 +867,13 @@ const TUI_EDITORS: &[TuiEditor] = &[
         id: "hx",
         name: "Helix",
         exe: "hx",
+        open_arg: ".",
+        program_files: None,
+    },
+    TuiEditor {
+        id: "fresh",
+        name: "Fresh",
+        exe: "fresh",
         open_arg: ".",
         program_files: None,
     },

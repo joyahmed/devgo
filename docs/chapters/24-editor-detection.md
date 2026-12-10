@@ -208,7 +208,7 @@ const REMOTE_URI: &str =
     },
 ```
 
-Alacritty is `--working-directory "{path}"` / `-e wsl -d {distro} bash "{script}"`; WezTerm is `start --cwd "{path}"` / `start -- wsl -d {distro} bash "{script}"`, with run forms of the same shape. Inside a distro, five command-line editors and no GUI terminal emulators — running one inside WSL needs an X server, and a target that opens nothing is worse than no target. (Neovim and Helix also exist on the Windows side; that is its own table, below, because they are not `Candidate` rows.)
+Alacritty is `--working-directory "{path}"` / `-e wsl -d {distro} bash "{script}"`; WezTerm is `start --cwd "{path}"` / `start -- wsl -d {distro} bash "{script}"`, with run forms of the same shape. Inside a distro, six command-line editors and no GUI terminal emulators — running one inside WSL needs an X server, and a target that opens nothing is worse than no target. (Neovim, Helix and Fresh also exist on the Windows side; that is its own table, below, because they are not `Candidate` rows.)
 
 ```rust
 const IN_DISTRO: &[(&str, &str)] = &[
@@ -217,6 +217,7 @@ const IN_DISTRO: &[(&str, &str)] = &[
     ("vim", "Vim"),
     ("emacs", "Emacs"),
     ("micro", "Micro"),
+    ("fresh", "Fresh"),
 ];
 ```
 
@@ -357,6 +358,13 @@ const TUI_EDITORS: &[TuiEditor] = &[
         id: "hx",
         name: "Helix",
         exe: "hx",
+        open_arg: ".",
+        program_files: None,
+    },
+    TuiEditor {
+        id: "fresh",
+        name: "Fresh",
+        exe: "fresh",
         open_arg: ".",
         program_files: None,
     },
