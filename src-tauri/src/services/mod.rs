@@ -3,6 +3,7 @@ pub mod config_io;
 pub mod detect;
 pub mod discover;
 pub mod editors;
+pub mod extra_editors;
 pub mod frecency;
 pub mod git;
 pub mod github;

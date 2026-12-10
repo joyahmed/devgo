@@ -382,7 +382,7 @@ With Windows Terminal, the editor is just the command `wt` runs in a new tab, st
 
 **The choice is made when you add the row, not when you launch.** `add_detected_target` reruns `detect` on Add. `detect` already holds the one `where.exe` result, so `wt` costs nothing to check, and the target that comes out is built for what is installed right now.
 
-The editors are added to the *same* `where.exe` call as the candidates (`names` grows by two; there is still one spawn). Then, for each row:
+The editors are added to the *same* `where.exe` call as the candidates (`names` grows by one per `TUI_EDITORS` row, and by one per extra editor, §24.8; there is still one spawn). Then, for each row:
 
 ```rust
 /// `rel` under the Program Files folder, if a file is there. `root` is the
@@ -401,7 +401,7 @@ On PATH wins (source `"path"`, launched by bare name). Otherwise the Program Fil
 
 **Ids.** The Windows editor is `nvim`; the one inside a distro is `nvim-ubuntu-26-04` (§24.3's `distro_target` always appends the slug). *(Superseded: see "One row per program" in §24.3. A machine with both now gets one *Neovim* row, id `nvim`, carrying both forms.)* They cannot collide, so a machine with both gets two rows, *Neovim* wearing *windows only* and *Neovim (WSL)* (on a box with one distro) wearing *wsl only*, and `detect_targets` hides each only once *its own* id is registered. The *windows only* badge needed no change: it already reads the missing WSL template off the model.
 
-**Why only these two.** Vim: the `vim` on a Windows PATH is almost always the one Git for Windows bundles, an MSYS build that expects MSYS's terminal and misbehaves in a plain console, so finding it would be a false positive. Emacs: on Windows it is a GUI application, so it already works as an ordinary `Candidate` and does not need a terminal wrapped around it. Micro: I have not tried it on Windows, and I do not list what I have not tried.
+**Why only these three (Neovim, Helix, Fresh).** Any other console editor is one line in `extra_editors.json` (§24.8), not a code change, so this table holds only the ones I have run on Windows. Vim: the `vim` on a Windows PATH is almost always the one Git for Windows bundles, an MSYS build that expects MSYS's terminal and misbehaves in a plain console, so finding it would be a false positive. Emacs: on Windows it is a GUI application, so it already works as an ordinary `Candidate` and does not need a terminal wrapped around it. Micro: I have not tried it on Windows, and I do not list what I have not tried; whoever has can list it themselves (§24.8).
 
 One risk I am leaving: Windows Terminal reads `;` in an argument as "new tab", so a project path containing a semicolon splits. The seeded `wt` row has the same flaw.
 
@@ -686,6 +686,43 @@ prints `nvim`, `vim`, `EXIT=1`. That is the bug, reproduced by hand. The distro 
 Restore the four files when done; the distro is stopped again.
 
 > `✅FIX: a failed add keeps the detected row` · `✅STAGE: 24 editor-detection`; ff-merge; push.
+
+## 24.8 — Extra editors: one line, no rebuild
+
+Every table above is code. An editor that is not in one never shows up in *Detected on this machine* until DevGo is rebuilt, which is the wrong price for "I installed Kakoune". So detection also reads a list the user writes: `extra_editors.json`, in the same folder as `targets.json` (`%APPDATA%\app.zetta.devgo\` on Windows; Help → "where your config lives" shows the folder).
+
+```json
+[
+  { "name": "Kakoune", "exe": "kak", "terminal": true },
+  { "id": "lapce", "name": "Lapce", "exe": "lapce", "open_arg": "\"{path}\"" }
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `exe` | required. The command as it is on PATH, a bare name: letters, digits, `. _ - +`. No path, no spaces (it goes into `where.exe` and into a `bash` loop inside each distro). |
+| `name` | what the row is called. Default: the exe. |
+| `terminal` | `true` for a console editor. Default `false`. |
+| `id` | the row's id. Default: the exe. A terminal editor's id **is** its exe, as nvim's is, so its Windows row and its distro row are one row; an entry that sets another id is skipped. |
+| `open_arg` | terminal: what follows the exe, default `.` (the editor starts in the project folder). Windowed: the whole args line, default `"{path}"`. |
+
+What happens to an entry:
+
+- **Terminal** (`"terminal": true`): looked up in the same `where.exe` call as everything else; found, it becomes the same row nvim gets (`tui_row`): a Windows Terminal tab, `wt -d "{path}" kak .`, or `cmd /c start` without wt. It is also asked of every *running* distro in the same `bash -lic` + `command -v` call as the `IN_DISTRO` table, and found there it gains the WSL form (`wsl … -e bash -lic "kak ."`), merged into one row exactly as a built-in is. Off Windows, a terminal extra is not offered: the wt/start line means nothing there.
+- **Windowed** (no `terminal`): found on PATH, it is a row `executable = exe`, `args = open_arg`, with no WSL form (a GUI program cannot open a WSL path on its own).
+
+The `detail` line ends in `· extra_editors.json`, so the scan list says where the row came from. As with every detected row, nothing is saved until you click Add.
+
+**It never breaks detection.** The file is read on every scan (an edit shows up on the next scan, no restart) and never written; DevGo does not create it.
+
+- missing: no extras, silently, since that is the normal case.
+- unreadable, or not a JSON list: no extras, one line in `devgo.log`.
+- one bad entry (no `exe`, an `exe` with a space or a `;`, a terminal entry whose `id` is not its `exe`, a second entry with an id already used): only that entry is skipped, with a log line naming its index.
+- an entry whose id a built-in already has (`nvim`, `fresh`, `vscode`, `claude`, …): ignored with a log line. A built-in row knows things one line cannot (Program Files, App Paths, the VS Code remote form), so it is never shadowed.
+
+Code: `src-tauri/src/services/extra_editors.rs` (the loader: `load`, `parse`, `without_builtins`), `editors.rs` (`usable_extras`, `extra_rows`, and `detect`'s third argument), `commands.rs` (`extra_editors(&state)`, passed by `detect_targets` and `add_detected_target`; the startup agent scan passes none). Tests: in `extra_editors.rs` a good file, a missing file, bad JSON, a bad entry costing only itself, and the built-in filter; in `editors.rs` `an_extra_with_a_builtin_id_is_ignored` (nvim, fresh, vscode, claude dropped; kak kept), `extras_on_path_become_rows`, and `a_terminal_extra_in_a_distro_joins_its_windows_row`.
+
+Not done here: a Settings screen to edit the list (edit the file), and a warning when a target added by hand names a command that is not found. The second already half-exists: a bare name is accepted at add on purpose (installing after registering is legitimate) and checked at launch (`launcher.rs`, `TargetNotInstalled`); saying so at add time needs `add_target` to return a warning the panel can show.
 
 ---
 

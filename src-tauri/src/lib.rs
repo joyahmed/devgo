@@ -554,7 +554,8 @@ pub fn run() {
             // seconds and its ram
             let scan = app.handle().clone();
             std::thread::spawn(move || {
-                let found = services::editors::detect(&[], &[])
+                // only its agents are read, so no extra editors
+                let found = services::editors::detect(&[], &[], &[])
                     .into_iter()
                     .map(|d| d.target)
                     .collect();
