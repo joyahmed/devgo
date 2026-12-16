@@ -996,12 +996,21 @@ unset dg_b dg_c dg_d dg_r DEVGO_RUN_NAME DEVGO_RUN_PATH DEVGO_RUN_CMD
 // already run (and already cleared) by the time either of them does, and
 // the user's command is the LAST thing in the payload, so the -ic shell
 // exits with the user's own status and nothing prints after it.
+//
+// ctrl-c has to stop the command and leave the window usable. the trap keeps
+// this bash alive through it (a trap, not an ignore: the children still get
+// the default). set -m makes bash take the terminal back afterwards: the
+// interactive shell hands it to the command and can be gone by the end, and
+// the login shell after it could not read a key, so the window closed.
 #[cfg(any(not(windows), test))]
 fn build_mac_run_script(name: &str, path: &str, command: &str) -> String {
     let payload = format!("{}{command}", mac_run_header());
     format!(
-        r#"{}{}cd {} || exit 1
+        r#"{}{}trap : INT
+cd {} || exit 1
+set -m
 "${{SHELL:-bash}}" -ic {}
+set +m
 exec "${{SHELL:-bash}}" -l
 "#,
         mac_preamble(),
@@ -3390,7 +3399,7 @@ mod tests {
         let payload = sh_quote(&format!("{}bun dev", mac_run_header()));
         assert!(
             run.contains(&format!(
-                "cd {quoted} || exit 1\n\"${{SHELL:-bash}}\" -ic {payload}\n"
+                "cd {quoted} || exit 1\nset -m\n\"${{SHELL:-bash}}\" -ic {payload}\nset +m\n"
             )),
             "cd, then header and line through one interactive shell: {run}"
         );
@@ -3476,7 +3485,7 @@ mod tests {
             "nothing is printed before the shell that may clear: {run}"
         );
         let payload = payload
-            .split_once("'\nexec ")
+            .split_once("'\nset +m\nexec ")
             .expect("the payload, then the login shell")
             .0;
         assert!(
@@ -3489,6 +3498,60 @@ mod tests {
              {run}"
         );
         assert!(run.ends_with("exec \"${SHELL:-bash}\" -l\n"), "{run}");
+    }
+
+    // the real thing in a real terminal (expect brings the pty): ctrl-c stops
+    // the command, and the shell after it still answers. without the trap and
+    // set -m the window closed here
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ctrl_c_stops_the_command_and_leaves_a_usable_shell() {
+        let dir = std::env::temp_dir()
+            .join(format!("devgo-ctrl-c-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // an empty rc file: the test must not depend on the user's own
+        std::fs::write(dir.join(".zshrc"), "").unwrap();
+        let script = dir.join("run.command");
+        let command = "echo RUN''NING; sleep 60";
+        std::fs::write(
+            &script,
+            build_mac_run_script("app", dir.to_str().unwrap(), command),
+        )
+        .unwrap();
+
+        let steps = r#"
+            set timeout 20
+            spawn /bin/bash $env(DEVGO_TEST_SCRIPT)
+            expect {
+                RUNNING {}
+                timeout { exit 2 }
+                eof { exit 3 }
+            }
+            sleep 1
+            send "\003"
+            sleep 1
+            send "echo AL''IVE\r"
+            expect {
+                ALIVE { exit 0 }
+                timeout { exit 4 }
+                eof { exit 5 }
+            }
+            exit 6
+        "#;
+        let out = std::process::Command::new("/usr/bin/expect")
+            .args(["-c", steps])
+            .env("DEVGO_TEST_SCRIPT", &script)
+            .env("SHELL", "/bin/zsh")
+            .env("ZDOTDIR", &dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "2/3: the command never ran, 4-6: no shell after ctrl-c: {:?}\n{}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout)
+        );
     }
 
     // the mac twin of the psmux placeholder test: a local project gets a
@@ -3616,7 +3679,7 @@ mod tests {
             std::fs::read_to_string(&expected).expect("the run script");
         assert!(
             script.contains(&format!(
-                "cd {} || exit 1\n\"${{SHELL:-bash}}\" -ic {}\n",
+                "cd {} || exit 1\nset -m\n\"${{SHELL:-bash}}\" -ic {}\nset +m\n",
                 sh_quote(&dir.to_string_lossy()),
                 sh_quote(&format!("{}{command}", mac_run_header()))
             )),
